@@ -1,5 +1,15 @@
 # YT Downloader — novidades
 
+## 1.2.0
+
+- Novo logótipo e cor vermelha
+- **Definições** (botão ⚙ no topo), com três separadores:
+  - **Geral**: nome dos ficheiros (título, canal, data), o que fazer quando termina (aviso, abrir a pasta ou nada), conversão para H.264 pela NVIDIA ou só pelo processador, pasta de destino, versões das ferramentas e atualização automática do yt-dlp
+  - **Atualizações**: versão instalada, procurar atualizações ao abrir e botão para procurar agora
+  - **Sobre**: logótipo, versão, criado por Daniel Nunes e as licenças das ferramentas usadas
+- Ao abrir, se houver versão nova, aparece um aviso com **Atualizar agora** / **Mais tarde**; a atualização instala-se sozinha e a app volta a abrir
+- O yt-dlp atualiza-se sozinho uma vez por dia (pode desligar-se nas definições)
+
 ## 1.1.0
 
 - Miniatura do vídeo, com título, canal, duração, visualizações e data

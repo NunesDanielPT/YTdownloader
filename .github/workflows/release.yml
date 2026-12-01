@@ -45,6 +45,11 @@ jobs:
           Write-Host "Versão $v — publicar: $publish"
           exit 0
 
+      - name: Teste da interface (janela, definições, aviso de atualização)
+        run: |
+          python ytdownloader.py --selftest
+          if ($LASTEXITCODE -ne 0) { throw "selftest falhou" }
+
       - name: Compilar com PyInstaller
         run: |
           python -m pip install --upgrade pip pyinstaller

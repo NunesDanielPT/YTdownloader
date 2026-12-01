@@ -21,7 +21,7 @@ Instala pelo **ShowKit** ou descarrega o `YTDownloader-Setup-x.y.z.exe` da [últ
 | Preferir H.264 | Até 1080p o YouTube tem H.264, que abre em Premiere, Resolve e TVs. Em 1440p/4K só existe VP9/AV1. |
 | Converter para H.264 | Depois de descarregar, converte VP9/AV1 para H.264 (NVENC da NVIDIA, ou x264). Mais lento. |
 | Áudio | MP3 320/256/192/128 kbps com capa e metadados, M4A original (sem reconversão) ou WAV 48 kHz/16 bit para edição. |
-| Atualizar yt-dlp | O YouTube muda muitas vezes. Se os downloads começarem a falhar, carrega aqui primeiro. |
+| Pré-visualizar | Vê o vídeo (ou ouve o áudio) na qualidade escolhida antes de descarregar. |
 
 Na primeira vez que abre, a app descarrega sozinha para `%LOCALAPPDATA%\YTDownloader\bin`:
 - **yt-dlp**: o motor de download
@@ -29,6 +29,11 @@ Na primeira vez que abre, a app descarrega sozinha para `%LOCALAPPDATA%\YTDownlo
 - **FFmpeg / ffprobe**: juntam vídeo e áudio e fazem as conversões (~150 MB)
 
 Se já estiverem no PATH, a app usa esses.
+
+### Definições (⚙)
+- **Geral**: nome dos ficheiros, o que fazer quando termina, conversão por NVIDIA ou CPU, pasta de destino, versões das ferramentas e atualização automática do yt-dlp (1 vez por dia — o YouTube muda muitas vezes)
+- **Atualizações**: ao abrir, a app procura uma versão nova e pergunta se queres atualizar; atualiza-se sozinha e volta a abrir
+- **Sobre**: versão, créditos e licenças
 
 Só descarrega o vídeo do link, mesmo que este inclua uma playlist. Usa a app para conteúdo teu, com licença livre, ou que tenhas autorização para descarregar.
 

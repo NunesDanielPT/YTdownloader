@@ -28,7 +28,8 @@ import tkinter as tk
 from tkinter import ttk, filedialog, messagebox
 
 APP_NAME = "YT Downloader"
-VERSION = "1.1.0"
+VERSION = "1.2.0"
+REPO = "NunesDanielPT/YTdownloader"
 IS_WIN = os.name == "nt"
 
 BASE_DIR = Path(os.environ.get("LOCALAPPDATA") or Path.home() / ".local" / "share") / "YTDownloader"
@@ -49,6 +50,51 @@ def resource(rel: str) -> Path:
     base = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent))
     return base / rel
 ANSI_RE = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
+
+NAME_TEMPLATES = [
+    ("title_res", "Título [resolução]"),
+    ("title", "Título"),
+    ("channel_title", "Canal - Título [resolução]"),
+    ("date_title", "Data - Título [resolução]"),
+]
+
+
+def output_template(key, height=None):
+    res = f" [{height}p]" if height else ""
+    base = {
+        "title": "%(title)s",
+        "channel_title": "%(uploader)s - %(title)s" + res,
+        "date_title": "%(upload_date>%Y-%m-%d)s - %(title)s" + res,
+    }.get(key, "%(title)s" + res)
+    return base + ".%(ext)s"
+
+
+def version_tuple(v):
+    return tuple(int(x) if x.isdigit() else 0 for x in re.findall(r"\d+", str(v))[:3])
+
+
+def latest_release():
+    """Última release no GitHub: {version, url do instalador, page, notes}."""
+    headers = {"User-Agent": f"{APP_NAME}/{VERSION}", "Accept": "application/vnd.github+json"}
+    try:
+        req = urllib.request.Request(f"https://api.github.com/repos/{REPO}/releases/latest", headers=headers)
+        with urllib.request.urlopen(req, timeout=15) as r:
+            data = json.loads(r.read().decode("utf-8"))
+        ver = data["tag_name"].lstrip("v")
+        asset = next((a for a in data.get("assets", [])
+                      if re.match(r"^YTDownloader-Setup-.*\.exe$", a["name"])), None)
+        return {"version": ver, "page": data.get("html_url"), "notes": data.get("body") or "",
+                "url": asset["browser_download_url"] if asset else
+                f"https://github.com/{REPO}/releases/download/v{ver}/YTDownloader-Setup-{ver}.exe"}
+    except Exception:
+        # sem API (limite de pedidos): segue o redirecionamento da página "latest"
+        req = urllib.request.Request(f"https://github.com/{REPO}/releases/latest", headers=headers)
+        with urllib.request.urlopen(req, timeout=15) as r:
+            ver = r.geturl().rstrip("/").rsplit("/", 1)[-1].lstrip("v")
+        if not version_tuple(ver):
+            raise
+        return {"version": ver, "page": f"https://github.com/{REPO}/releases/tag/v{ver}", "notes": "",
+                "url": f"https://github.com/{REPO}/releases/download/v{ver}/YTDownloader-Setup-{ver}.exe"}
 
 
 # --------------------------------------------------------------------------- #
@@ -257,7 +303,7 @@ def build_options(info, prefer_h264=True):
 #  Interface
 # --------------------------------------------------------------------------- #
 class App(tk.Tk):
-    BG, PANEL, FG, MUTED, ACCENT = "#16181d", "#1f2229", "#e8e8ea", "#8b8f99", "#e53935"
+    BG, PANEL, FG, MUTED, ACCENT = "#16181d", "#1f2229", "#e8e8ea", "#8b8f99", "#ff2b2b"
 
     def __init__(self):
         super().__init__()
@@ -295,7 +341,15 @@ class App(tk.Tk):
         self.build()
         self.after(100, self.poll)
         self.protocol("WM_DELETE_WINDOW", self.on_close)
+        self.release = None
         self.after(300, self.check_tools)
+        self.after(1500, self.startup_checks)
+
+    def startup_checks(self):
+        if self.cfg.get("check_updates", True):
+            self.check_app_update()
+        if not missing_tools():
+            self.auto_ytdlp_update()
 
     # ---------- config ----------
     def load_cfg(self):
@@ -307,9 +361,9 @@ class App(tk.Tk):
     def save_cfg(self):
         try:
             BASE_DIR.mkdir(parents=True, exist_ok=True)
-            CONFIG_FILE.write_text(json.dumps({
-                "dir": self.var_dir.get(), "prefer_h264": self.var_h264.get(),
-                "convert_h264": self.var_convert.get()}, indent=2), encoding="utf-8")
+            self.cfg.update({"dir": self.var_dir.get(), "prefer_h264": self.var_h264.get(),
+                             "convert_h264": self.var_convert.get()})
+            CONFIG_FILE.write_text(json.dumps(self.cfg, indent=2), encoding="utf-8")
         except Exception:
             pass
 
@@ -329,18 +383,39 @@ class App(tk.Tk):
         s.map("TButton", background=[("active", "#353a45"), ("disabled", "#22252c")],
               foreground=[("disabled", "#5c606a")])
         s.configure("Accent.TButton", background=self.ACCENT, foreground="white", font=("Segoe UI Semibold", 10))
-        s.map("Accent.TButton", background=[("active", "#f0524f"), ("disabled", "#5a2a2a")])
+        s.map("Accent.TButton", background=[("active", "#ff5252"), ("disabled", "#5a2a2a")])
         s.configure("TCheckbutton", background=self.BG, foreground=self.FG)
         s.map("TCheckbutton", background=[("active", self.BG)])
         s.configure("Treeview", background=self.PANEL, fieldbackground=self.PANEL, foreground=self.FG,
                     rowheight=26, borderwidth=0)
         s.configure("Treeview.Heading", background="#2a2e37", foreground=self.FG, relief="flat")
         s.map("Treeview", background=[("selected", self.ACCENT)], foreground=[("selected", "white")])
+        s.configure("TNotebook", background=self.BG, borderwidth=0)
+        s.configure("TNotebook.Tab", background="#2a2e37", foreground=self.FG, padding=(10, 6), borderwidth=0)
+        s.map("TNotebook.Tab", background=[("selected", self.ACCENT)], foreground=[("selected", "white")])
+        s.configure("TCombobox", fieldbackground=self.PANEL, background="#2a2e37", foreground=self.FG,
+                    arrowcolor=self.FG, padding=4)
+        s.map("TCombobox", fieldbackground=[("readonly", self.PANEL)], foreground=[("readonly", self.FG)])
+        self.option_add("*TCombobox*Listbox.background", self.PANEL)
+        self.option_add("*TCombobox*Listbox.foreground", self.FG)
         s.configure("Horizontal.TProgressbar", troughcolor=self.PANEL, background=self.ACCENT, thickness=12)
 
     def build(self):
         pad = {"padx": 14}
-        ttk.Label(self, text="▶  YT Downloader", style="Title.TLabel").pack(anchor="w", pady=(12, 6), **pad)
+        self.header = tk.Frame(self, bg=self.BG)
+        self.header.pack(fill="x", pady=(12, 8), **pad)
+        try:
+            self.head_img = tk.PhotoImage(file=str(resource("assets/icon.png"))).subsample(8)
+            tk.Label(self.header, image=self.head_img, bg=self.BG).pack(side="left", padx=(0, 8))
+        except Exception:
+            pass
+        tk.Label(self.header, text="YT", bg=self.BG, fg=self.FG, font=("Segoe UI Semibold", 16)).pack(side="left")
+        tk.Label(self.header, text="DOWNLOADER", bg=self.BG, fg=self.ACCENT,
+                 font=("Segoe UI Black", 16)).pack(side="left")
+        tk.Label(self.header, text=f"  v{VERSION}", bg=self.BG, fg=self.MUTED, font=("Segoe UI", 9))\
+            .pack(side="left", pady=(6, 0))
+        ttk.Button(self.header, text="⚙  Definições", command=self.open_settings).pack(side="right")
+        self.banner = tk.Frame(self, bg=self.ACCENT)
 
         row = ttk.Frame(self); row.pack(fill="x", **pad)
         self.ent_url = ttk.Entry(row, textvariable=self.var_url)
@@ -400,8 +475,7 @@ class App(tk.Tk):
         self.btn_dl.pack(side="left")
         self.btn_cancel = ttk.Button(b, text="Cancelar", command=self.cancel, state="disabled")
         self.btn_cancel.pack(side="left", padx=6)
-        self.btn_update = ttk.Button(b, text="Atualizar yt-dlp", command=self.update_ytdlp)
-        self.btn_update.pack(side="right")
+        ttk.Label(b, text="Criado por Daniel Nunes", style="Muted.TLabel").pack(side="right")
 
         self.pb = ttk.Progressbar(self, mode="determinate", maximum=100)
         self.pb.pack(fill="x", pady=(10, 2), **pad)
@@ -443,7 +517,11 @@ class App(tk.Tk):
                     self.pb["value"] = 100 if data[0] else 0
                     self.var_status.set(data[1])
                     if data[0] and data[2]:
-                        messagebox.showinfo(APP_NAME, data[1])
+                        wd = self.cfg.get("when_done", "notify")
+                        if wd == "open":
+                            self.open_dir()
+                        elif wd == "notify":
+                            messagebox.showinfo(APP_NAME, data[1])
                     elif not data[0] and data[2]:
                         messagebox.showerror(APP_NAME, data[1])
                 elif kind == "call":
@@ -457,7 +535,7 @@ class App(tk.Tk):
 
     def set_busy(self, busy):
         st = "disabled" if busy else "normal"
-        for w in (self.btn_analyze, self.btn_dl, self.btn_update):
+        for w in (self.btn_analyze, self.btn_dl):
             w.configure(state=st)
         self.btn_cancel.configure(state="normal" if busy else "disabled")
 
@@ -486,6 +564,209 @@ class App(tk.Tk):
         self.cancel()
         self.stop_preview()
         self.destroy()
+
+    # ---------- definições ----------
+    def open_settings(self, tab=0):
+        if getattr(self, "settings_win", None) and self.settings_win.winfo_exists():
+            self.settings_win.lift(); self.settings_nb.select(tab)
+            return
+        w = tk.Toplevel(self)
+        self.settings_win = w
+        w.title(f"Definições · {APP_NAME}")
+        w.configure(bg=self.BG)
+        w.geometry("600x500")
+        w.resizable(False, False)
+        w.transient(self)
+        try:
+            if IS_WIN:
+                w.iconbitmap(str(resource("assets/icon.ico")))
+        except Exception:
+            pass
+        nb = ttk.Notebook(w)
+        self.settings_nb = nb
+        nb.pack(fill="both", expand=True, padx=12, pady=12)
+        g, u, a = (ttk.Frame(nb, padding=16) for _ in range(3))
+        nb.add(g, text="  Geral  "); nb.add(u, text="  Atualizações  "); nb.add(a, text="  Sobre  ")
+
+        # --- Geral
+        def combo(parent, label, key, choices, row):
+            ttk.Label(parent, text=label).grid(row=row, column=0, sticky="w", pady=6)
+            names = [c[1] for c in choices]
+            var = tk.StringVar(value=dict(choices).get(self.cfg.get(key, choices[0][0]), names[0]))
+            cb = ttk.Combobox(parent, textvariable=var, values=names, state="readonly", width=36)
+            cb.grid(row=row, column=1, sticky="w", padx=(12, 0))
+            cb.bind("<<ComboboxSelected>>",
+                    lambda e: (self.cfg.__setitem__(key, choices[names.index(var.get())][0]), self.save_cfg()))
+
+        combo(g, "Nome dos ficheiros", "name_tpl", NAME_TEMPLATES, 0)
+        combo(g, "Quando terminar", "when_done",
+              [("notify", "Mostrar aviso"), ("open", "Abrir a pasta"), ("nothing", "Não fazer nada")], 1)
+        combo(g, "Conversão para H.264", "encoder",
+              [("auto", "Automático (NVIDIA se houver)"), ("cpu", "Só processador (x264)")], 2)
+        ttk.Label(g, text="Pasta de destino").grid(row=3, column=0, sticky="w", pady=6)
+        df = ttk.Frame(g); df.grid(row=3, column=1, sticky="we", padx=(12, 0))
+        ttk.Entry(df, textvariable=self.var_dir, width=28).pack(side="left")
+        ttk.Button(df, text="…", width=3, command=self.pick_dir).pack(side="left", padx=4)
+
+        ttk.Separator(g).grid(row=4, column=0, columnspan=2, sticky="we", pady=14)
+        ttk.Label(g, text="Ferramentas", style="VTitle.TLabel").grid(row=5, column=0, sticky="w")
+        self.var_tools = tk.StringVar(value="a verificar…")
+        ttk.Label(g, textvariable=self.var_tools, style="Muted.TLabel", justify="left")\
+            .grid(row=6, column=0, columnspan=2, sticky="w", pady=(6, 8))
+        var_auto_yt = tk.BooleanVar(value=self.cfg.get("auto_ytdlp", True))
+        ttk.Checkbutton(g, text="Atualizar o yt-dlp automaticamente ao abrir (1 vez por dia)", variable=var_auto_yt,
+                        command=lambda: (self.cfg.__setitem__("auto_ytdlp", var_auto_yt.get()), self.save_cfg()))\
+            .grid(row=7, column=0, columnspan=2, sticky="w")
+        tb = ttk.Frame(g); tb.grid(row=8, column=0, columnspan=2, sticky="w", pady=(10, 0))
+        ttk.Button(tb, text="Atualizar yt-dlp", command=self.update_ytdlp).pack(side="left")
+        ttk.Button(tb, text="Abrir pasta das ferramentas",
+                   command=lambda: BIN_DIR.exists() and os.startfile(BIN_DIR) if IS_WIN else None)\
+            .pack(side="left", padx=6)
+        threading.Thread(target=self.read_tool_versions, daemon=True).start()
+
+        # --- Atualizações
+        ttk.Label(u, text="Versão instalada").grid(row=0, column=0, sticky="w")
+        ttk.Label(u, text=VERSION, style="VTitle.TLabel").grid(row=0, column=1, sticky="w", padx=12)
+        var_chk = tk.BooleanVar(value=self.cfg.get("check_updates", True))
+        ttk.Checkbutton(u, text="Procurar atualizações ao abrir", variable=var_chk,
+                        command=lambda: (self.cfg.__setitem__("check_updates", var_chk.get()), self.save_cfg()))\
+            .grid(row=1, column=0, columnspan=2, sticky="w", pady=(14, 8))
+        self.var_upd = tk.StringVar(value="")
+        ub = ttk.Frame(u); ub.grid(row=2, column=0, columnspan=2, sticky="w")
+        ttk.Button(ub, text="Procurar atualizações", command=lambda: self.check_app_update(manual=True))\
+            .pack(side="left")
+        ttk.Label(ub, textvariable=self.var_upd, style="Muted.TLabel").pack(side="left", padx=10)
+        ttk.Button(u, text="Ver novidades de todas as versões",
+                   command=lambda: webbrowser.open(f"https://github.com/{REPO}/releases"))\
+            .grid(row=3, column=0, columnspan=2, sticky="w", pady=(14, 0))
+
+        # --- Sobre
+        try:
+            self.about_img = tk.PhotoImage(file=str(resource("assets/icon.png"))).subsample(2)
+            tk.Label(a, image=self.about_img, bg=self.BG).grid(row=0, column=0, rowspan=2, sticky="nw")
+        except Exception:
+            pass
+        name = tk.Frame(a, bg=self.BG); name.grid(row=0, column=1, sticky="sw", padx=16)
+        tk.Label(name, text="YT", bg=self.BG, fg=self.FG, font=("Segoe UI Semibold", 22)).pack(side="left")
+        tk.Label(name, text="DOWNLOADER", bg=self.BG, fg=self.ACCENT, font=("Segoe UI Black", 22)).pack(side="left")
+        ttk.Label(a, text=f"Versão {VERSION}", style="Muted.TLabel").grid(row=1, column=1, sticky="nw", padx=16)
+        ttk.Label(a, wraplength=540, justify="left",
+                  text="Descarrega vídeos do YouTube na resolução que quiseres (até 4K/8K) ou só o áudio em "
+                       "MP3, M4A ou WAV, com pré-visualização antes de descarregar.")\
+            .grid(row=2, column=0, columnspan=2, sticky="w", pady=(18, 14))
+        ttk.Label(a, text="Criado por").grid(row=3, column=0, columnspan=2, sticky="w")
+        ttk.Label(a, text="Daniel Nunes", style="VTitle.TLabel").grid(row=4, column=0, columnspan=2, sticky="w")
+        link = tk.Label(a, text="github.com/NunesDanielPT", bg=self.BG, fg="#6ea8ff", cursor="hand2",
+                        font=("Segoe UI", 10, "underline"))
+        link.grid(row=5, column=0, columnspan=2, sticky="w")
+        link.bind("<Button-1>", lambda e: webbrowser.open("https://github.com/NunesDanielPT"))
+        ttk.Label(a, wraplength=540, justify="left", style="Muted.TLabel",
+                  text="Usa o yt-dlp (Unlicense), o FFmpeg (GPL) e o Deno (MIT), descarregados como programas "
+                       "separados. Usa a app para conteúdo teu, com licença livre, ou que tenhas autorização "
+                       "para descarregar.")\
+            .grid(row=6, column=0, columnspan=2, sticky="w", pady=(18, 0))
+        nb.select(tab)
+
+    def read_tool_versions(self):
+        def ver(args, rx=None):
+            try:
+                out = run_capture(args, timeout=20).stdout.strip().splitlines()[0]
+                if rx:
+                    m = re.search(rx, out)
+                    out = m.group(1) if m else out
+                return out
+            except Exception:
+                return "não instalado"
+        lines = []
+        if tool_path("yt-dlp"):
+            lines.append(f"yt-dlp  {ver([tool_path('yt-dlp'), '--version'])}")
+        if tool_path("ffmpeg"):
+            ff_ver = ver([tool_path("ffmpeg"), "-version"], r"version (\S+)")
+            lines.append(f"FFmpeg  {ff_ver[:40]}")
+        if tool_path("deno"):
+            deno_ver = ver([tool_path("deno"), "--version"], r"deno (\S+)")
+            lines.append(f"Deno  {deno_ver}")
+        lines.append("FFplay  " + ("instalado" if tool_path("ffplay") else "não instalado (pede-se ao pré-visualizar)"))
+        txt = "\n".join(lines) or "Ainda não instaladas."
+        self.post("call", lambda: hasattr(self, "var_tools") and self.var_tools.set(txt))
+
+    # ---------- atualizações da app ----------
+    def auto_ytdlp_update(self):
+        """Atualiza o yt-dlp em segundo plano, no máximo uma vez por dia."""
+        if not self.cfg.get("auto_ytdlp", True) or not (BIN_DIR / exe("yt-dlp")).exists():
+            return
+        if time.time() - self.cfg.get("ytdlp_checked", 0) < 20 * 3600:
+            return
+        self.cfg["ytdlp_checked"] = time.time()
+        self.save_cfg()
+
+        def work():
+            try:
+                r = run_capture([str(BIN_DIR / exe("yt-dlp")), "-U"], timeout=300)
+                last = ((r.stdout + r.stderr).strip().splitlines() or [""])[-1]
+                self.log("yt-dlp: " + last)
+            except Exception as e:
+                self.log(f"yt-dlp: não foi possível atualizar ({e})")
+        threading.Thread(target=work, daemon=True).start()
+
+    def check_app_update(self, manual=False):
+        if manual and hasattr(self, "var_upd"):
+            self.var_upd.set("a procurar…")
+
+        def work():
+            try:
+                rel = latest_release()
+                if version_tuple(rel["version"]) > version_tuple(VERSION):
+                    self.release = rel
+                    self.post("call", self.show_update_banner)
+                    msg = f"Há uma versão nova: {rel['version']}"
+                else:
+                    msg = "Tens a versão mais recente."
+            except Exception:
+                msg = "Não foi possível verificar atualizações."
+            if manual:
+                self.post("call", lambda: hasattr(self, "var_upd") and self.var_upd.set(msg))
+        threading.Thread(target=work, daemon=True).start()
+
+    def show_update_banner(self):
+        r = self.release
+        for c in self.banner.winfo_children():
+            c.destroy()
+        tk.Label(self.banner, text=f"  ⬆  Há uma versão nova do YT Downloader: {r['version']}  (tens a {VERSION})",
+                 bg=self.ACCENT, fg="white", font=("Segoe UI Semibold", 10)).pack(side="left", pady=6)
+        tk.Button(self.banner, text="Mais tarde", command=self.banner.pack_forget, relief="flat",
+                  bg="#b71c1c", fg="white", activebackground="#c62828", bd=0, padx=10)\
+            .pack(side="right", padx=(0, 8), pady=5)
+        tk.Button(self.banner, text="Atualizar agora", command=self.do_self_update, relief="flat",
+                  bg="white", fg=self.ACCENT, activebackground="#ffe5e5", bd=0, padx=10,
+                  font=("Segoe UI Semibold", 9)).pack(side="right", padx=8, pady=5)
+        if r.get("notes"):
+            tk.Button(self.banner, text="Novidades", command=lambda: messagebox.showinfo(
+                f"Novidades da versão {r['version']}", r["notes"][:1500]), relief="flat",
+                bg="#b71c1c", fg="white", activebackground="#c62828", bd=0, padx=10).pack(side="right", pady=5)
+        self.banner.pack(fill="x", after=self.header, padx=14, pady=(0, 4))
+
+    def do_self_update(self):
+        r = self.release
+        if self.proc is not None:
+            return messagebox.showwarning(APP_NAME, "Há um download a decorrer. Espera que termine ou cancela-o.")
+        if not getattr(sys, "frozen", False) or not IS_WIN:
+            return webbrowser.open(r["page"])
+        self.banner.pack_forget()
+        self.set_busy(True)
+        dest = Path(os.environ.get("TEMP", BASE_DIR)) / f"YTDownloader-Setup-{r['version']}.exe"
+
+        def work():
+            try:
+                http_download(r["url"], dest, lambda d, t: self.post(
+                    "progress", d / t * 100 if t else 0, f"A descarregar a atualização {r['version']}… "
+                                                         f"{d / 1e6:.0f} / {t / 1e6:.0f} MB"))
+                subprocess.Popen([str(dest), "/SILENT", "/SUPPRESSMSGBOXES", "/NORESTART",
+                                  "/CLOSEAPPLICATIONS", "/RELAUNCH=1"], creationflags=CREATE_NO_WINDOW)
+                self.post("call", self.on_close)
+            except Exception as e:
+                self.post("done", False, f"Não foi possível atualizar: {e}", True)
+        threading.Thread(target=work, daemon=True).start()
 
     # ---------- ferramentas ----------
     def check_tools(self):
@@ -725,18 +1006,18 @@ class App(tk.Tk):
             sort = "vcodec:h264,acodec:aac" if self.var_h264.get() else "acodec:aac"
             args += ["-f", f"bv*[height={h}]+ba/b[height={h}]", "-S", sort,
                      "--merge-output-format", "mp4", "--embed-metadata",
-                     "-o", f"%(title)s [{h}p].%(ext)s"]
+                     "-o", output_template(self.cfg.get("name_tpl"), h)]
         elif opt["kind"] == "mp3":
             args += ["-f", "ba/b", "-x", "--audio-format", "mp3", "--audio-quality", f"{opt['kbps']}K",
                      "--embed-thumbnail", "--convert-thumbnails", "jpg", "--embed-metadata",
-                     "-o", "%(title)s.%(ext)s"]
+                     "-o", output_template(self.cfg.get("name_tpl"))]
         elif opt["kind"] == "m4a":
             args += ["-f", "ba[ext=m4a]/ba", "-x", "--audio-format", "m4a", "--embed-metadata",
-                     "-o", "%(title)s.%(ext)s"]
+                     "-o", output_template(self.cfg.get("name_tpl"))]
         elif opt["kind"] == "wav":
             args += ["-f", "ba/b", "-x", "--audio-format", "wav",
                      "--postprocessor-args", "ExtractAudio:-ar 48000 -sample_fmt s16",
-                     "-o", "%(title)s.%(ext)s"]
+                     "-o", output_template(self.cfg.get("name_tpl"))]
         args.append(url)
 
         self.cancelled = False
@@ -812,6 +1093,8 @@ class App(tk.Tk):
             ["-c:v", "h264_nvenc", "-preset", "p5", "-rc", "vbr", "-cq", "19", "-b:v", "0"],
             ["-c:v", "libx264", "-preset", "medium", "-crf", "18"],
         ]
+        if self.cfg.get("encoder") == "cpu":
+            encoders = encoders[1:]
         for enc in encoders:
             self.log(f"A converter {codec.upper()} → H.264 ({enc[1]})…")
             cmd = [ffmpeg, "-y", "-hide_banner", "-i", path, *enc, "-pix_fmt", "yuv420p",
@@ -850,4 +1133,20 @@ if __name__ == "__main__":
             ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("NunesDanielPT.YTDownloader")
         except Exception:
             pass
+    if "--selftest" in sys.argv:  # usado no GitHub Actions: constrói a janela e as definições e sai
+        app = App()
+        app.update()
+        app.open_settings()
+        for i in range(3):
+            app.settings_nb.select(i); app.update()
+        app.release = {"version": "9.9.9", "url": "", "page": "", "notes": "teste"}
+        app.show_update_banner(); app.update()
+        app.on_info({"title": "Teste", "uploader": "Canal", "duration": 61, "view_count": 1234,
+                     "upload_date": "20260101", "formats": [
+                         {"vcodec": "avc1.64", "acodec": "none", "height": 1080, "width": 1920, "fps": 30, "tbr": 4000},
+                         {"vcodec": "none", "acodec": "mp4a.40.2", "abr": 128}]})
+        app.update()
+        app.destroy()
+        print("SELFTEST_OK")
+        sys.exit(0)
     App().mainloop()
