@@ -74,6 +74,20 @@ jobs:
           $key = Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\{8C0C90F5-A46B-4417-8104-2BD3153E2582}_is1'
           Write-Host "Registo: $($key.DisplayName) $($key.DisplayVersion)"
 
+      - name: Ferramentas (yt-dlp, Deno, FFmpeg com FFplay)
+        run: |
+          python -c "import ytdownloader as y; y.install_tools(print, lambda p, t: None, with_ffplay=True); print({t: y.tool_path(t) for t in ('yt-dlp','deno','ffmpeg','ffprobe','ffplay')}); assert not y.missing_tools(); assert y.tool_path('ffplay'), 'sem ffplay'"
+
+      - name: Teste com o YouTube (informativo — o YouTube pode bloquear servidores do GitHub)
+        continue-on-error: true
+        run: |
+          $bin = "$env:LOCALAPPDATA\YTDownloader\bin"
+          $url = 'https://www.youtube.com/watch?v=aqz-KE-bpKQ'
+          & "$bin\yt-dlp.exe" --no-playlist --js-runtimes "deno:$bin\deno.exe" --ffmpeg-location $bin -J $url > info.json
+          if ($LASTEXITCODE -ne 0) { throw 'análise falhou' }
+          python -c "import json,ytdownloader as y; i=json.load(open('info.json',encoding='utf-8')); [print(o['cols']) for o in y.build_options(i)]"
+          cmd /c "`"$bin\yt-dlp.exe`" -q --no-warnings --js-runtimes deno:$bin\deno.exe --ffmpeg-location $bin -f `"bv*[height=720]+ba/b[height=720]`" -S vcodec:h264,acodec:aac -o - $url | `"$bin\ffmpeg.exe`" -v error -i - -t 5 -f null - && echo PREVIEW_PIPE_OK"
+
       - uses: actions/upload-artifact@v4
         with:
           name: YTDownloader-Setup

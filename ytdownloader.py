@@ -21,13 +21,14 @@ import sys
 import threading
 import time
 import urllib.request
+import webbrowser
 import zipfile
 from pathlib import Path
 import tkinter as tk
 from tkinter import ttk, filedialog, messagebox
 
 APP_NAME = "YT Downloader"
-VERSION = "1.0.0"
+VERSION = "1.1.0"
 IS_WIN = os.name == "nt"
 
 BASE_DIR = Path(os.environ.get("LOCALAPPDATA") or Path.home() / ".local" / "share") / "YTDownloader"
@@ -86,7 +87,7 @@ def http_download(url: str, dest: Path, progress_cb=None):
     os.replace(tmp, dest)
 
 
-def install_tools(log, progress):
+def install_tools(log, progress, with_ffplay=False):
     """Descarrega o que faltar para BIN_DIR (só Windows)."""
     BIN_DIR.mkdir(parents=True, exist_ok=True)
     need = missing_tools()
@@ -112,18 +113,27 @@ def install_tools(log, progress):
                         shutil.copyfileobj(src, dst)
         z.unlink(missing_ok=True)
 
-    if "ffmpeg" in need or "ffprobe" in need:
+    if "ffmpeg" in need or "ffprobe" in need or with_ffplay:
         log("A descarregar FFmpeg (pode demorar, ~150 MB)…")
         z = BIN_DIR / "ffmpeg.zip"
         http_download(TOOL_URLS["ffmpeg"], z, prog("FFmpeg"))
         with zipfile.ZipFile(z) as zf:
             for m in zf.namelist():
                 low = m.lower()
-                for name in ("ffmpeg.exe", "ffprobe.exe"):
+                for name in ("ffmpeg.exe", "ffprobe.exe", "ffplay.exe"):
                     if low.endswith("/bin/" + name):
                         with zf.open(m) as src, open(BIN_DIR / name, "wb") as dst:
                             shutil.copyfileobj(src, dst)
         z.unlink(missing_ok=True)
+
+
+def kill_tree(p):
+    if p and p.poll() is None:
+        if IS_WIN:
+            subprocess.run(["taskkill", "/F", "/T", "/PID", str(p.pid)],
+                           capture_output=True, creationflags=CREATE_NO_WINDOW)
+        else:
+            p.terminate()
 
 
 def run_capture(args, timeout=None):
@@ -252,8 +262,8 @@ class App(tk.Tk):
     def __init__(self):
         super().__init__()
         self.title(f"{APP_NAME} {VERSION}")
-        self.geometry("900x640")
-        self.minsize(760, 540)
+        self.geometry("920x760")
+        self.minsize(780, 640)
         self.configure(bg=self.BG)
         try:
             if IS_WIN:
@@ -266,6 +276,8 @@ class App(tk.Tk):
 
         self.q = queue.Queue()
         self.proc = None
+        self.preview_procs = []
+        self.thumb_img = None
         self.cancelled = False
         self.info = None
         self.options = []
@@ -277,6 +289,7 @@ class App(tk.Tk):
         self.var_convert = tk.BooleanVar(value=self.cfg.get("convert_h264", False))
         self.var_status = tk.StringVar(value="Pronto.")
         self.var_info = tk.StringVar(value="Cola um link do YouTube e carrega em Analisar.")
+        self.var_title = tk.StringVar(value="")
 
         self.style()
         self.build()
@@ -310,6 +323,7 @@ class App(tk.Tk):
         s.configure("TLabel", background=self.BG, foreground=self.FG)
         s.configure("Muted.TLabel", foreground=self.MUTED)
         s.configure("Title.TLabel", font=("Segoe UI Semibold", 16))
+        s.configure("VTitle.TLabel", font=("Segoe UI Semibold", 12))
         s.configure("TEntry", fieldbackground=self.PANEL, foreground=self.FG, insertcolor=self.FG, padding=6)
         s.configure("TButton", background="#2a2e37", foreground=self.FG, padding=(12, 6), borderwidth=0)
         s.map("TButton", background=[("active", "#353a45"), ("disabled", "#22252c")],
@@ -336,8 +350,25 @@ class App(tk.Tk):
         self.btn_analyze = ttk.Button(row, text="Analisar", style="Accent.TButton", command=self.analyze)
         self.btn_analyze.pack(side="left", padx=(6, 0))
 
-        ttk.Label(self, textvariable=self.var_info, style="Muted.TLabel", wraplength=860)\
-            .pack(anchor="w", pady=(8, 4), **pad)
+        card = ttk.Frame(self); card.pack(fill="x", pady=(10, 6), **pad)
+        self.thumb = tk.Label(card, bg=self.PANEL, width=40, height=10, cursor="hand2",
+                              text="sem pré-visualização", fg=self.MUTED, font=("Segoe UI", 9))
+        self.thumb.pack(side="left")
+        self.thumb.bind("<Button-1>", lambda e: self.preview())
+        side = ttk.Frame(card); side.pack(side="left", fill="both", expand=True, padx=(12, 0))
+        ttk.Label(side, textvariable=self.var_title, style="VTitle.TLabel", wraplength=540, justify="left")\
+            .pack(anchor="w")
+        ttk.Label(side, textvariable=self.var_info, style="Muted.TLabel", wraplength=540, justify="left")\
+            .pack(anchor="w", pady=(4, 8))
+        pv = ttk.Frame(side); pv.pack(anchor="w", side="bottom", fill="x")
+        self.btn_preview = ttk.Button(pv, text="▶  Pré-visualizar", command=self.preview, state="disabled")
+        self.btn_preview.pack(side="left")
+        self.btn_stop_pv = ttk.Button(pv, text="■  Parar", command=self.stop_preview, state="disabled")
+        self.btn_stop_pv.pack(side="left", padx=6)
+        self.btn_web = ttk.Button(pv, text="Abrir no browser", command=self.open_web, state="disabled")
+        self.btn_web.pack(side="left")
+        ttk.Label(side, text="Pré-visualiza a linha selecionada · Espaço pausa · F ecrã inteiro · Esc fecha",
+                  style="Muted.TLabel").pack(anchor="w", side="bottom", pady=(0, 6))
 
         tf = ttk.Frame(self); tf.pack(fill="both", expand=True, **pad)
         cols = ("tipo", "qual", "codec", "fps", "size")
@@ -453,6 +484,7 @@ class App(tk.Tk):
     def on_close(self):
         self.save_cfg()
         self.cancel()
+        self.stop_preview()
         self.destroy()
 
     # ---------- ferramentas ----------
@@ -465,7 +497,7 @@ class App(tk.Tk):
             messagebox.showwarning(APP_NAME, "Instala no sistema: " + ", ".join(miss))
             return
         self.set_busy(True)
-        self.log("Primeira utilização: a instalar " + ", ".join(miss) + " em " + str(BIN_DIR))
+        self.log("A instalar ferramentas em falta: " + ", ".join(miss) + " em " + str(BIN_DIR))
 
         def work():
             try:
@@ -498,7 +530,14 @@ class App(tk.Tk):
         self.set_busy(True)
         self.tree.delete(*self.tree.get_children())
         self.post("busy", "A analisar o vídeo…")
+        self.stop_preview()
+        self.info = None
+        self.var_title.set("")
         self.var_info.set("…")
+        self.thumb_img = None
+        self.thumb.configure(image="", text="a carregar…", width=40, height=10)
+        for w in (self.btn_preview, self.btn_web):
+            w.configure(state="disabled")
 
         def work():
             try:
@@ -512,15 +551,142 @@ class App(tk.Tk):
                 self.post("info", json.loads(r.stdout))
                 self.post("done", True, "Escolhe a qualidade e carrega em Descarregar.", False)
             except Exception as e:
-                self.post("call", lambda: self.var_info.set("Não foi possível analisar este link."))
+                self.post("call", lambda: (self.var_info.set("Não foi possível analisar este link."),
+                                           self.thumb.configure(text="sem pré-visualização")))
                 self.post("done", False, f"Erro: {e}", True)
         threading.Thread(target=work, daemon=True).start()
 
     def on_info(self, info):
         self.info = info
-        self.var_info.set(f"{info.get('title', '?')}   ·   {info.get('uploader') or info.get('channel') or ''}"
-                          f"   ·   {fmt_duration(info.get('duration'))}")
+        self.var_title.set(info.get("title") or "?")
+        parts = [info.get("uploader") or info.get("channel") or "", fmt_duration(info.get("duration"))]
+        if info.get("view_count"):
+            parts.append(f"{info['view_count']:,} visualizações".replace(",", " "))
+        d = info.get("upload_date") or ""
+        if len(d) == 8:
+            parts.append(f"{d[6:]}/{d[4:6]}/{d[:4]}")
+        self.var_info.set("   ·   ".join(p for p in parts if p))
+        for w in (self.btn_preview, self.btn_web):
+            w.configure(state="normal")
         self.refresh_options()
+        threading.Thread(target=self.load_thumb, args=(info,), daemon=True).start()
+
+    # ---------- pré-visualização ----------
+    def load_thumb(self, info):
+        """Descarrega a miniatura e converte-a para PNG com o FFmpeg (o tkinter não lê JPG/WebP)."""
+        thumbs = [t for t in (info.get("thumbnails") or []) if t.get("url")]
+        thumbs.sort(key=lambda t: t.get("preference") or 0, reverse=True)
+        cands = [t["url"] for t in thumbs if ".jpg" in t["url"]] or [t["url"] for t in thumbs]
+        if info.get("thumbnail"):
+            cands.insert(0, info["thumbnail"])
+        ff = tool_path("ffmpeg")
+        if not ff or not cands:
+            return self.post("call", lambda: self.thumb.configure(text="sem miniatura"))
+        BASE_DIR.mkdir(parents=True, exist_ok=True)
+        src, png = BASE_DIR / "thumb_src", BASE_DIR / "thumb.png"
+        for url in cands[:4]:
+            try:
+                http_download(url, src)
+                png.unlink(missing_ok=True)
+                r = run_capture([ff, "-y", "-v", "error", "-i", str(src), "-vf",
+                                 "scale=288:162:force_original_aspect_ratio=decrease,"
+                                 "pad=288:162:(ow-iw)/2:(oh-ih)/2:color=0x1f2229",
+                                 "-frames:v", "1", str(png)], timeout=30)
+                if r.returncode == 0 and png.exists():
+                    def show():
+                        self.thumb_img = tk.PhotoImage(file=str(png))
+                        self.thumb.configure(image=self.thumb_img, text="", width=288, height=162)
+                    return self.post("call", show)
+            except Exception:
+                continue
+        self.post("call", lambda: self.thumb.configure(text="sem miniatura"))
+
+    def open_web(self):
+        if self.info:
+            webbrowser.open(self.info.get("webpage_url") or self.var_url.get().strip())
+
+    def selected_option(self):
+        sel = self.tree.selection()
+        if sel:
+            return self.options[int(sel[0])]
+        return next((o for o in self.options if o["kind"] == "video"), None)
+
+    def preview(self):
+        if not self.info:
+            return
+        if not tool_path("ffplay"):
+            if not IS_WIN:
+                return self.open_web()
+            if not messagebox.askyesno(APP_NAME, "Para pré-visualizar é preciso o FFplay, que vem no pacote do "
+                                                 "FFmpeg (~150 MB). Descarregar agora?"):
+                return
+            self.set_busy(True)
+
+            def work():
+                try:
+                    install_tools(self.log, lambda p, t: self.post("progress", p, t), with_ffplay=True)
+                    ok = bool(tool_path("ffplay"))
+                    self.post("done", ok, "FFplay instalado." if ok else "O pacote não trouxe o FFplay.", False)
+                    self.post("call", self.preview if ok else self.open_web)
+                except Exception as e:
+                    self.post("done", False, f"Falha a descarregar o FFplay: {e}", True)
+            threading.Thread(target=work, daemon=True).start()
+            return
+
+        opt = self.selected_option()
+        if not opt:
+            return
+        self.stop_preview()
+        url = self.info.get("webpage_url") or self.var_url.get().strip()
+        if opt["kind"] == "video":
+            h = opt["height"]
+            sort = "vcodec:h264,acodec:aac" if self.var_h264.get() else "acodec:aac"
+            fmt_args = ["-f", f"bv*[height={h}]+ba/b[height={h}]", "-S", sort]
+            label = opt["cols"][1]
+        else:
+            fmt_args = ["-f", "ba/b"]
+            label = "áudio"
+        title = f"Pré-visualização · {self.info.get('title', '')} [{label}]"
+        try:
+            yt = subprocess.Popen(ytdlp_base_args() + ["-q", "--no-warnings", *fmt_args, "-o", "-", url],
+                                  stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                                  creationflags=CREATE_NO_WINDOW)
+            play = [tool_path("ffplay"), "-hide_banner", "-loglevel", "error", "-autoexit",
+                    "-window_title", title]
+            if opt["kind"] == "video":
+                play += ["-x", "1280", "-y", "720"]
+            else:
+                play += ["-showmode", "1", "-x", "900", "-y", "300"]
+            fp = subprocess.Popen(play + ["-i", "-"], stdin=yt.stdout, stdout=subprocess.DEVNULL,
+                                  stderr=subprocess.DEVNULL, creationflags=CREATE_NO_WINDOW)
+            yt.stdout.close()
+        except Exception as e:
+            messagebox.showerror(APP_NAME, f"Não foi possível pré-visualizar: {e}")
+            return
+        self.preview_procs = [yt, fp]
+        self.btn_stop_pv.configure(state="normal")
+        self.var_status.set(f"A pré-visualizar ({label})… a janela abre dentro de alguns segundos.")
+        self.after(1000, self.watch_preview)
+
+    def watch_preview(self):
+        procs = self.preview_procs
+        if not procs:
+            return
+        if procs[1].poll() is not None:  # janela do ffplay fechada
+            self.stop_preview()
+            self.var_status.set("Pré-visualização terminada.")
+        else:
+            self.after(1000, self.watch_preview)
+
+    def stop_preview(self):
+        procs, self.preview_procs = self.preview_procs, []
+        for p in procs:
+            kill_tree(p)
+        try:
+            self.btn_stop_pv.configure(state="disabled")
+        except Exception:
+            pass
+
 
     def refresh_options(self):
         self.save_cfg()
@@ -674,13 +840,7 @@ class App(tk.Tk):
 
     def cancel(self):
         self.cancelled = True
-        p = self.proc
-        if p and p.poll() is None:
-            if IS_WIN:
-                subprocess.run(["taskkill", "/F", "/T", "/PID", str(p.pid)],
-                               capture_output=True, creationflags=CREATE_NO_WINDOW)
-            else:
-                p.terminate()
+        kill_tree(self.proc)
 
 
 if __name__ == "__main__":

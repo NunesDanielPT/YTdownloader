@@ -1,5 +1,12 @@
 # YT Downloader — novidades
 
+## 1.1.0
+
+- Miniatura do vídeo, com título, canal, duração, visualizações e data
+- Botão **Pré-visualizar**: abre o vídeo numa janela na qualidade escolhida (ou só o áudio, com forma de onda), sem descarregar. Espaço pausa, F ecrã inteiro, Esc fecha
+- Botão **Abrir no browser**
+- A pré-visualização usa o FFplay; quem já tinha a 1.0.0 pode ter de descarregar o pacote do FFmpeg mais uma vez (a app pergunta)
+
 ## 1.0.0
 
 - Primeira versão
