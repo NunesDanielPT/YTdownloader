@@ -1,5 +1,9 @@
 # YT Downloader — novidades
 
+## 1.3.0
+
+- A conversão para H.264 usa agora a placa gráfica de qualquer marca: NVIDIA, Intel (Quick Sync) ou AMD. Se nenhuma servir, faz pelo processador (x264), como antes
+
 ## 1.2.0
 
 - Novo logótipo e cor vermelha

@@ -28,7 +28,8 @@ import tkinter as tk
 from tkinter import ttk, filedialog, messagebox
 
 APP_NAME = "YT Downloader"
-VERSION = "1.2.0"
+VERSION = "1.3.0"
+ENC_NAMES = {"h264_nvenc": "NVIDIA", "h264_qsv": "Intel Quick Sync", "h264_amf": "AMD", "libx264": "processador, x264"}
 REPO = "NunesDanielPT/YTdownloader"
 IS_WIN = os.name == "nt"
 
@@ -602,7 +603,7 @@ class App(tk.Tk):
         combo(g, "Quando terminar", "when_done",
               [("notify", "Mostrar aviso"), ("open", "Abrir a pasta"), ("nothing", "Não fazer nada")], 1)
         combo(g, "Conversão para H.264", "encoder",
-              [("auto", "Automático (NVIDIA se houver)"), ("cpu", "Só processador (x264)")], 2)
+              [("auto", "Automático (placa NVIDIA, Intel ou AMD se houver)"), ("cpu", "Só processador (x264)")], 2)
         ttk.Label(g, text="Pasta de destino").grid(row=3, column=0, sticky="w", pady=6)
         df = ttk.Frame(g); df.grid(row=3, column=1, sticky="we", padx=(12, 0))
         ttk.Entry(df, textvariable=self.var_dir, width=28).pack(side="left")
@@ -1090,14 +1091,17 @@ class App(tk.Tk):
             return
         tmp = str(Path(path).with_suffix(".h264tmp.mp4"))
         encoders = [
-            ["-c:v", "h264_nvenc", "-preset", "p5", "-rc", "vbr", "-cq", "19", "-b:v", "0"],
-            ["-c:v", "libx264", "-preset", "medium", "-crf", "18"],
+            # Placa gráfica primeiro (NVIDIA, Intel, AMD); se nenhuma servir, o processador.
+            ["-c:v", "h264_nvenc", "-preset", "p5", "-rc", "vbr", "-cq", "19", "-b:v", "0", "-pix_fmt", "yuv420p"],
+            ["-c:v", "h264_qsv", "-preset", "slow", "-global_quality", "20", "-pix_fmt", "nv12"],
+            ["-c:v", "h264_amf", "-quality", "quality", "-rc", "cqp", "-qp_i", "19", "-qp_p", "21", "-qp_b", "23", "-pix_fmt", "nv12"],
+            ["-c:v", "libx264", "-preset", "medium", "-crf", "18", "-pix_fmt", "yuv420p"],
         ]
         if self.cfg.get("encoder") == "cpu":
-            encoders = encoders[1:]
+            encoders = encoders[-1:]
         for enc in encoders:
-            self.log(f"A converter {codec.upper()} → H.264 ({enc[1]})…")
-            cmd = [ffmpeg, "-y", "-hide_banner", "-i", path, *enc, "-pix_fmt", "yuv420p",
+            self.log(f"A converter {codec.upper()} → H.264 ({ENC_NAMES[enc[1]]})…")
+            cmd = [ffmpeg, "-y", "-hide_banner", "-i", path, *enc,
                    "-c:a", "copy", "-movflags", "+faststart", "-progress", "pipe:1", "-nostats", tmp]
             self.proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True,
                                          creationflags=CREATE_NO_WINDOW)
@@ -1106,7 +1110,7 @@ class App(tk.Tk):
                     try:
                         t = int(line.split("=")[1]) / 1e6
                         self.post("progress", min(t / dur * 100, 100),
-                                  f"A converter para H.264 ({enc[1]})  {t / dur * 100:5.1f}%")
+                                  f"A converter para H.264 ({ENC_NAMES[enc[1]]})  {t / dur * 100:5.1f}%")
                     except ValueError:
                         pass
             code = self.proc.wait()
@@ -1119,6 +1123,8 @@ class App(tk.Tk):
                 self.log("Conversão concluída.")
                 return
             Path(tmp).unlink(missing_ok=True)
+            if enc[1] != "libx264":
+                self.log(f"{ENC_NAMES[enc[1]]} não disponível neste PC — a tentar a seguinte.")
         self.log("Falha na conversão — mantido o ficheiro original.")
 
     def cancel(self):
